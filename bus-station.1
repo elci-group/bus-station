@@ -1,0 +1,50 @@
+.\" Manpage for bus-station.
+.\" Contact rory.spring@icloud.com to correct errors or typos.
+.TH man 1 "31 March 2026" "0.1.0" "bus-station manual"
+.SH NAME
+bus-station \- D-Bus fault-tolerant abstraction and rerouting layer
+.SH SYNOPSIS
+\fBbus-station\fR [\fB\-\-\fR] \fIcommand\fR [\fIargs...\fR]
+.SH DESCRIPTION
+\fBbus-station\fR is an async D-Bus abstraction layer written in Rust. It intercepts traffic between an application (such as Chromium) and the real D-Bus session bus, providing a man-in-the-middle proxy. If the underlying session bus is unavailable or unstable, \fBbus-station\fR automatically provides fallback strategies, mocked endpoints, and alternative routing, preventing the target application from crashing due to D-Bus errors.
+.PP
+The tool relies on modular classifiers, Wasm plugins, and eBPF integration to dynamically decide the correct routing action. The target \fIcommand\fR is executed with its environment modified, primarily \fIDBUS_SESSION_BUS_ADDRESS\fR, so it connects to the proxy rather than the host bus directly.
+.SH OPTIONS
+\fBbus-station\fR does not parse any options for itself prior to the double dash (\fB\-\-\fR). All arguments are passed directly to the child \fIcommand\fR.
+.TP
+\fB\-\-\fR
+Explicitly signal the end of \fBbus-station\fR arguments and the beginning of the child \fIcommand\fR. While optional, it is recommended to prevent ambiguity if the child process arguments could be misinterpreted.
+.SH ENVIRONMENT
+\fBbus-station\fR automatically manages and injects the following environment variables into the child \fIcommand\fR:
+.TP
+.B DBUS_SESSION_BUS_ADDRESS
+Set to the address of the \fBbus-station\fR proxy supervisor, overriding the host session bus.
+.SH ARCHITECTURE
+The runtime consists of multiple interconnected subsystems:
+.TP
+.B Supervisor
+The main orchestration layer. It establishes the D-Bus proxy, serves mocked endpoints (e.g., \fIorg.freedesktop.login1\fR), and handles fallback routing.
+.TP
+.B Child Process Manager
+Spawns the target application and monitors its lifecycle, ensuring it is cleanly connected to the proxy.
+.TP
+.B Classifier & Rerouter
+Analyzes incoming D-Bus traffic. Uses decision engines (including Wasm and eBPF capabilities) to determine whether a message should be routed to a real bus, dropped, mocked, or sent to a virtual bus.
+.SH EXAMPLES
+Run \fBchromium\fR wrapped in the \fBbus-station\fR proxy:
+.PP
+.RS
+bus-station /usr/bin/chromium --no-sandbox
+.RE
+.PP
+Run a custom shell script with explicit argument separation:
+.PP
+.RS
+bus-station -- /opt/scripts/custom_launcher.sh -v --debug
+.RE
+.SH LOGGING
+Logging is emitted as structured JSON to standard error (stderr). By default, the maximum log level is INFO. You can integrate this with standard logging systems (like \fIjournald\fR) seamlessly.
+.SH BUGS
+See GitHub Issues: <https://github.com/elci-group/bus-station/issues>
+.SH AUTHOR
+elci-group (rory.spring@icloud.com)
