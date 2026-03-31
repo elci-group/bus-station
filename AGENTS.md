@@ -4,7 +4,16 @@ Welcome to the `bus-station` repository! This document contains essential inform
 
 ## Project Overview
 
-`bus-station` is a D-Bus fault-tolerant abstraction and rerouting layer written in Rust. It intercepts traffic between applications (like chromium) and the real D-Bus session bus, providing a man-in-the-middle proxy and fallbacks when the session bus is unavailable.
+`bus-station` is a deterministic, low-latency D-Bus proxy with controlled fallback stubbing. It intercepts traffic between applications (like chromium) and the real D-Bus session bus, providing a man-in-the-middle proxy and fallbacks when the session bus is unavailable.
+
+## Strategic Direction & Scope
+
+When modifying the architecture or adding features, please adhere to the following principles:
+
+- **Semantic Correctness:** The proxy MUST preserve message serials, unique names, and signal broadcast semantics. Do not break D-Bus ordering or state.
+- **Stub Fidelity:** Avoid naive null-stubs where possible. We categorize stubs into tiers (Tier 0: Null, Tier 1: Static, Tier 2: Stateful). Ensure stubs do not cause infinite client retries.
+- **Separation of Concerns:** Keep the control plane (D-Bus proxying and stubbing) completely isolated from the observability plane (eBPF telemetry). eBPF must remain strictly optional and read-only.
+- **Latency & Determinism:** D-Bus calls are often synchronous blocking RPCs. Keep latency on the critical path extremely low. Classification and rerouting must be deterministic by default.
 
 ## Essential Commands
 
@@ -21,22 +30,23 @@ The codebase is contained entirely within `src/` and is organized into the follo
 
 - `src/main.rs`: The entry point. Initializes tracing, ensures X server, starts the supervisor, and runs the child process.
 - `src/runtime/`: Contains the core runtime orchestration.
-  - `supervisor.rs`: Connects to D-Bus, provides the `org.freedesktop.login1` stub, and handles fallback routing if the session bus is missing.
+  - `supervisor.rs`: Connects to D-Bus, provides stubs, and handles proxying.
   - `child.rs`: Logic to spawn and manage the target child process.
   - `xserver.rs`: Ensures the X server is running before proceeding.
-- `src/bus/`: Contains the actual D-Bus abstraction components (e.g., `proxy.rs` for man-in-the-middle, `null.rs`, `virtual.rs`).
-- `src/stub/`: Provides D-Bus stubs for expected services (like `login1`).
-- `src/classifier/` and `src/rerouter/`: Logic to classify D-Bus failures and decide routing actions (fallback strategies).
+  - `ebpf.rs`: (Experimental/Optional) Telemetry-only observability.
+- `src/bus/`: Contains the actual D-Bus abstraction components (proxy, null, virtual).
+- `src/stub/`: Provides D-Bus stubs for expected services (like `login1`), adhering to our fidelity tiers.
+- `src/classifier/` & `src/rerouter/`: (Experimental) Logic to classify D-Bus failures and execute Wasm routing rules.
 
 ## Architecture & Patterns
 
-- **Async Runtime**: Uses `tokio` extensively (`#[tokio::main]`, `tokio::spawn`). Any new I/O or long-running tasks should be async.
-- **Logging**: Uses `tracing` and `tracing-subscriber` with structured JSON logging (`FmtSubscriber::builder().json()`). Use `info!`, `warn!`, `error!`, etc. from `tracing` with key-value pairs (e.g., `info!(event = "startup", message = "...")`). Do not use `println!`.
+- **Async Runtime**: Uses `tokio` extensively (`#[tokio::main]`, `tokio::spawn`). Any new I/O or long-running tasks should be async. **WARNING:** Ensure per-connection ordering is preserved when using async/await with D-Bus messages.
+- **Logging**: Uses `tracing` and `tracing-subscriber` with structured JSON logging (`FmtSubscriber::builder().json()`). Use `info!`, `warn!`, `error!`, etc.
 - **D-Bus Interaction**: Relies on the `zbus` crate for connecting to and serving D-Bus interfaces.
 - **Error Handling**: Uses the `anyhow` crate for flexible, propagated error handling (`anyhow::Result<()>`).
 
 ## Important Gotchas & Conventions
 
 - **Arguments Parsing**: The `main` function manually strips its own binary name and any `--` delimiter from `env::args()` before passing the remaining arguments to `runtime::child::run_child_process()`.
-- **Stubbing**: The application specifically stubs out `org.freedesktop.login1`. When modifying D-Bus interactions, be aware that `bus-station` serves as a mock for some system services.
-- **Fallback Mechanism**: When real D-Bus is unavailable, `bus-station` intentionally returns an empty string or `/dev/null` for the session address and relies on `classify_error` and `decide_action` to handle routing.
+- **Stubbing**: The application specifically stubs out `org.freedesktop.login1`. When modifying D-Bus interactions, ensure you are not masking undefined behavior. Provide accurate static or stateful responses based on the defined fidelity tiers.
+- **Fallback Mechanism**: When real D-Bus is unavailable, `bus-station` relies on explicitly defined runtime modes to handle fallbacks predictably, avoiding heisenbugs.
